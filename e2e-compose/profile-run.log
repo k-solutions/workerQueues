@@ -1,0 +1,120 @@
+================================================================================
+  1. Building Haskell workerQueues Valkey Worker Node (workerQueues-valkey-node)
+================================================================================
+  -> Profiling mode: building with --enable-profiling (+RTS -p)
+Up to date
+  -> Installed binary: /home/me/haskell/workerQueues/e2e-compose/bin/workerQueues-valkey-node
+
+================================================================================
+  2. Building Ruby/Sidekiq Image & Starting 6-Container E2E Podman Compose Stack
+     - valkey               (Valkey 8 Alpine shared broker)
+     - rails-producer-1..3  (3 Rails containers submitting random tasks)
+     - haskell-worker       (Haskell workerQueues -O2, +RTS -N, 3 CPUs / 4 GB)
+     - sidekiq-worker       (Ruby Sidekiq server)
+================================================================================
+STEP 1/5: FROM docker.io/library/ruby:3.3-alpine
+STEP 2/5: WORKDIR /app
+--> Using cache 6305ab28d72989b816e9500e3c59bbca83162aad1d03b5dd35013ec73c8c21a3
+--> 6305ab28d729
+STEP 3/5: COPY Gemfile /app/Gemfile
+--> Using cache 7d46c4eb579cc50412bbba55c0a4ece9db85f5da860ad63557f1fd6fb30182db
+--> 7d46c4eb579c
+STEP 4/5: RUN bundle config set --local without 'development test' &&     bundle install --jobs=4 --retry=3
+--> Using cache b4318d964349d79123a534ad82d9d1eb2dd420a5cd29f95bdc35c7ee2eb9f705
+--> b4318d964349
+STEP 5/5: COPY rails_producer.rb sidekiq_workers.rb /app/
+--> Using cache f78771d265fbe8bd720f2964586bc514ea6dd14902fd7c33936c99b1edad52ca
+COMMIT wq-e2e-ruby-sidekiq:latest
+--> f78771d265fb
+Successfully tagged localhost/wq-e2e-ruby-sidekiq:latest
+f78771d265fbe8bd720f2964586bc514ea6dd14902fd7c33936c99b1edad52ca
+650ff8153447d257696648bc63a77522cf6e760145be45ce65a408a918229915
+f78771d265fbe8bd720f2964586bc514ea6dd14902fd7c33936c99b1edad52ca
+5b1fc7259b50e312f56970284e5ba4242423d01f2fe800ea3640085d442c44a5
+05e636078d4061f86ada030c754999ba714eab2476f97c66ae32f0e862eca8ef
+25113076c13fc0f92a2230bb10aaf72c923ca6ba248b05690da1496e89d72032
+e18f39aa0b5e063d8dff857b1ad2788855063f2a7bc1c35f34b1d4a9bc920a5a
+954caa242baef6be902d5a7bc185d7acf9469072c9cae78249741b0f57ca8bd7
+737062d011bcf70c13365da7d011df580097ecc049c026616d3513f124ccc953
+928507fd7a54e2350a59f8255c862cf747a9eaf217855ef9408385708bf2da1a
+wq-e2e-valkey
+wq-e2e-rails-producer-1
+wq-e2e-rails-producer-2
+wq-e2e-rails-producer-3
+wq-e2e-haskell-worker
+wq-e2e-sidekiq-worker
+
+================================================================================
+  3. Live Benchmark Execution (Waiting for Haskell & Ruby Workers to Drain)
+================================================================================
+[sidekiq-worker] Starting Ruby Sidekiq (concurrency 25)
+[haskell-worker] GHC profiling enabled -> /tmp/wq-valkey
+[haskell-worker] Starting workerQueues node with +RTS -N (cores=16)
+================================================================================
+  workerQueues Valkey Worker Node Starting (haskell-wq-node-1)
+  Valkey Endpoint: valkey:6379 | Schedule: /workspace/e2e-compose/config/schedule.yml
+================================================================================
+[Cron] Validated 2 executable cron jobs (skipped Ruby-only cron jobs: ["ruby_daily_digest_cron"])
+[Cron Heartbeat #1] node=haskell-wq-node-1 completed=1 cron=2
+================================================================================
+  [Ruby Sidekiq Server] Initialized for classes: ActionMailerDeliveryWorker, ActiveStorageAnalyzeWorker, WebhookNotificationWorker
+  Leaving Haskell workerQueues tasks untouched on shared queues!
+================================================================================
+[Cron Heartbeat #2] node=haskell-wq-node-1 completed=10341 cron=3
+[Haskell haskell-wq-node-1 @ 2s] total=13252 (Invoice=4204 Fraud=4150 Ledger=4895 | Cron HB=2 Clean=1) Cache(E=5 T=13236 M=61)
+[Cron Heartbeat #3] node=haskell-wq-node-1 completed=18895 cron=4
+  -> Haskell fully drained at 3.64s
+[Haskell haskell-wq-node-1 @ 4s] total=20454 (Invoice=6500 Fraud=6650 Ledger=7300 | Cron HB=3 Clean=1) Cache(E=5 T=20386 M=61)
+  -> Ruby fully drained at 4.21s
+
+================================================================================
+  4. Final Valkey End-to-End Multi-Container Telemetry Report
+================================================================================
+  [Rails Producer Containers]
+    - rails-producer-1 enqueued:          10000 tasks
+    - rails-producer-2 enqueued:          10000 tasks
+    - rails-producer-3 enqueued:          10000 tasks
+
+  [Haskell workerQueues Tasks (3 Sidekiq Classes + 2 Cron Classes)]
+    - Total Enqueued for Haskell:         20450
+    - Total Processed by Haskell:         20455
+    - InvoiceSettlementWorker (critical): 6500 / 6500
+    - FraudRiskScoringWorker  (critical): 6650 / 6650
+    - LedgerBatchRollupWorker (default):  7300 / 7300
+    - HeartbeatCronWorker     (cron):     4 executions
+    - StaleSessionCleanup     (cron):     1 executions
+    - Latest Valkey Heartbeat Payload:    {"cluster":"eu-central-valkey-cluster","completed_jobs":20454,"cron_triggered":5,"heartbeat_seq":4,"node_id":"haskell-wq-node-1","timestamp_epoch":1.795971955452752e9}
+
+  [Real Ruby Sidekiq Worker Container (3 Ruby Classes)]
+    - Total Enqueued for Ruby Sidekiq:    9550
+    - Total Processed by Ruby Sidekiq:    9550
+    - ActionMailerDeliveryWorker:         3500 / 3500
+    - ActiveStorageAnalyzeWorker:         2900 / 2900
+    - WebhookNotificationWorker:          3150 / 3150
+
+  [Remaining Valkey Queue Depths]
+    - queue:critical: 0 | queue:default: 0 | queue:low: 0
+
+    - wq:working:haskell-wq-node-1 (in-flight leases): 0 | retry ZSET: 0 | schedule ZSET: 0
+
+  [Valkey Connection Health]
+    - Haskell pooled clients:             3 (name=wq:haskell-wq-node-1, configured pool=24)
+    - connected_clients:                  30 | blocked_clients: 0
+    - rejected_connections:               0 | total_connections_received: 81
+    - total_commands_processed:           167541
+    - Verdict: OK (no rejected connections; Haskell pool bounded)
+
+  [Timed Full Drain (start -> every enqueued job processed)]
+    - Haskell drained in: 3.64s | Ruby drained in: 4.21s | All drained in: 4.21s
+    - Haskell: 5620 jobs/s | Ruby: 2268 jobs/s | Combined: 7128 jobs/s
+================================================================================
+
+  [GHC Profiling]
+    - Waiting for profiled worker to exit and flush /tmp/wq-valkey.prof ...
+    - Saved profile: /home/me/haskell/workerQueues/e2e-compose/wq-valkey.prof
+    - Size: 1078335 bytes
+
+
+================================================================================
+  Tearing down Podman Compose E2E stack...
+================================================================================

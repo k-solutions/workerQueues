@@ -1,0 +1,8 @@
+FROM docker.io/library/ruby:3.3-alpine
+
+WORKDIR /app
+COPY Gemfile /app/Gemfile
+RUN bundle config set --local without 'development test' && \
+    bundle install --jobs=4 --retry=3
+
+COPY rails_producer.rb sidekiq_workers.rb /app/

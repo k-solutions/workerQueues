@@ -27,7 +27,7 @@ library
         WorkerQueue.TimeoutManager
         WorkerQueue.Sidekiq
         WorkerQueue.Queue
-        WorkerQueue.Redis
+        WorkerQueue.JobStore
         WorkerQueue.Cron
         WorkerQueue.Database
         WorkerQueue.Metrics
@@ -57,6 +57,8 @@ library
         unordered-containers >= 0.2,
         vector               >= 0.13,
         yaml                 >= 0.11
+    other-modules:
+        WorkerQueue.JobStore.Transport
     hs-source-dirs:   src
     default-language: GHC2024
 
@@ -71,6 +73,7 @@ test-suite workerQueues-test
         aeson,
         bytestring,
         containers,
+        network,
         sqlite-simple,
         stm,
         tasty                >= 1.4,
@@ -95,6 +98,7 @@ benchmark workerQueues-bench
         beam-sqlite,
         bytestring,
         containers,
+        network,
         sqlite-simple,
         stm,
         text,
@@ -102,4 +106,19 @@ benchmark workerQueues-bench
         unordered-containers,
         vector
     hs-source-dirs:   bench
+    default-language: GHC2024
+
+executable workerQueues-valkey-node
+    import:           warnings
+    main-is:          ValkeyWorkerNode.hs
+    ghc-options:      -threaded -rtsopts -with-rtsopts=-N
+    build-depends:
+        base,
+        workerQueues,
+        aeson,
+        bytestring,
+        sqlite-simple,
+        text,
+        time
+    hs-source-dirs:   app
     default-language: GHC2024

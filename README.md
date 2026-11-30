@@ -74,7 +74,8 @@ Downstream Haskell services import `workerQueues`, register typed `JobPayload` h
 | [`WorkerQueue.Json`](src/WorkerQueue/Json.hs) | Zero-copy `ByteString` JSON scanner (`scanSidekiqEnvelopeFast`) & Two-Level Striped `JsonParamCache` |
 | [`WorkerQueue.Sidekiq`](src/WorkerQueue/Sidekiq.hs) | Rails `Sidekiq::Client` & `ActiveJob` JSON wire format transcoding and exponential retry backoff |
 | [`WorkerQueue.Queue`](src/WorkerQueue/Queue.hs) | Bounded `MultiPriorityQueue` (`Critical`, `Default`, `Low` `TBQueue`s) with weighted 70/20/10 STM dequeue |
-| [`WorkerQueue.Redis`](src/WorkerQueue/Redis.hs) | Capability-aware Lua scripts, `RedisStore`, `ClaimBatchParams`, `claimExecutableBatch`, and async `RedisSyncHandle` |
+| [`WorkerQueue.JobStore`](src/WorkerQueue/JobStore.hs) | Capability-aware Lua scripts, `RedisStore`, `ClaimBatchParams`, `claimExecutableBatch`, and async `RedisSyncHandle` |
+| [`WorkerQueue.JobStore.Transport`](src/WorkerQueue/JobStore/Transport.hs) | Pooled RESP2 transport, `ValkeyConfig`, read-buffer modes, and command/pipeline execution |
 | [`WorkerQueue.Cron`](src/WorkerQueue/Cron.hs) | 5-field cron parser, `config/schedule.yml` loader, capability validator, and `CronM` (`executeTick`) |
 | [`WorkerQueue.TimeoutManager`](src/WorkerQueue/TimeoutManager.hs) | Warp-style double-`IORef` `TimeoutManager`, `SweepContext`, `JobTicket`, and two-stage `SoftExpired` / `HardExpired` |
 | [`WorkerQueue.Database`](src/WorkerQueue/Database.hs) | `resource-pool` connection pools for PostgreSQL (`beam-postgres`) and SQLite WAL (`beam-sqlite`) |
@@ -205,6 +206,25 @@ cabal run workerQueues-bench -- +RTS -N
 ```bash
 cabal run workerQueues-bench --enable-profiling -- +RTS -N -p -s
 ```
+
+### Profile the Real Valkey E2E Worker
+```bash
+PROFILE=1 ./e2e-compose/run-e2e-bench.sh
+```
+Builds `workerQueues-valkey-node` with `--enable-profiling`, runs the full
+6-container stack with `+RTS -p`, waits for the worker to drain and exit
+cleanly, then copies the report to `e2e-compose/wq-valkey.prof`. The complete
+run log is saved as `e2e-compose/profile-run.log`.
+
+### A/B Compare Valkey Read-Buffer Modes
+```bash
+COMPARE_READ_BUFFER=1 PROFILE=1 ./e2e-compose/run-e2e-bench.sh
+```
+Runs the E2E benchmark twice (`WQ_VALKEY_READ_MODE=legacy` and `reusable`),
+saves logs/profiles as `e2e-compose/e2e-{legacy,reusable}.log` and
+`e2e-compose/wq-valkey-{legacy,reusable}.prof`, and prints a side-by-side
+summary (processed, drain, jobs/s, malformed, rejected/blocked, total alloc,
+and `recv` %time/%alloc).
 
 ---
 

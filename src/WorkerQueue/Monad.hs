@@ -51,7 +51,7 @@ import WorkerQueue.Metrics
   , logWarnIO
   )
 import WorkerQueue.Queue (MultiPriorityQueue)
-import WorkerQueue.Redis (RedisSyncHandle)
+import WorkerQueue.JobStore (RedisSyncHandle)
 import WorkerQueue.TimeoutManager
   ( JobState
   , JobTicket

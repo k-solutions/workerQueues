@@ -37,7 +37,7 @@ import Control.Concurrent.STM
   , readTBQueue
   , writeTBQueue
   )
-import Control.Exception (SomeException, bracket, displayException, fromException, try)
+import Control.Exception (SomeAsyncException, SomeException, bracket, displayException, fromException, throwIO, try)
 import Control.Monad (replicateM, when)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Reader (ReaderT (..), ask, asks)
@@ -82,7 +82,7 @@ import WorkerQueue.Queue
   , enqueuePriorityFramesBatch
   , newMultiPriorityQueue
   )
-import WorkerQueue.Redis
+import WorkerQueue.JobStore
   ( ClaimBatchParams (..)
   , RedisStore
   , acknowledgeJobAsync
@@ -351,14 +351,24 @@ jsonProcessorWorkerLoop rawJsonQueue = go
 -- | Continuous background fetcher loop claiming executable raw batches from Redis/Valkey
 -- and handing them off to the Dedicated JSON Processing Worker Pool.
 fetcherLoop :: EngineConfig -> TBQueue [ByteString] -> EngineM ctx ()
-fetcherLoop cfg rawJsonQueue = go
-  where
-    go = do
-      rawBatch <- claimRawRedisBatch (cfgQueues cfg) (cfgFetchBatchSize cfg)
-      if null rawBatch
-        then liftIO $ threadDelay (cfgPollIntervalMicros cfg)
-        else liftIO $ atomically (writeTBQueue rawJsonQueue rawBatch)
-      go
+fetcherLoop cfg rawJsonQueue = do
+  env <- ask
+  let go = do
+        res <- liftIO $ try (runEngineM env (claimRawRedisBatch (cfgQueues cfg) (cfgFetchBatchSize cfg)))
+        case res of
+          Left ex ->
+            case fromException ex :: Maybe SomeAsyncException of
+              Just _  -> liftIO (throwIO ex)
+              Nothing -> do
+                liftIO $ logWarnIO (envLogger (eeEnv env))
+                  ("Valkey fetch failed (will retry): " <> T.pack (displayException ex))
+                liftIO $ threadDelay (max 100_000 (cfgPollIntervalMicros cfg))
+          Right rawBatch ->
+            if null rawBatch
+              then liftIO $ threadDelay (cfgPollIntervalMicros cfg)
+              else liftIO $ atomically (writeTBQueue rawJsonQueue rawBatch)
+        go
+  go
 
 startWorkerEngine :: EngineParams ctx -> IO (WorkerEngineHandle ctx)
 startWorkerEngine EngineParams {..} = do

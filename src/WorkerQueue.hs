@@ -98,10 +98,15 @@ module WorkerQueue
     -- * Capability-Aware Redis/Valkey Store & Async Sync Engine
   , claimExecutableBatchLua
   , promoteExecutableZSetLua
+  , ValkeyReadMode (..)
+  , ValkeyConfig (..)
+  , defaultValkeyConfig
   , RedisStore (..)
   , ZSetEntry (..)
   , ClaimBatchParams (..)
   , newRedisStore
+  , newValkeyStore
+  , closeRedisStore
   , pushSidekiqQueueJob
   , pushSidekiqScheduledJob
   , claimExecutableBatch
@@ -111,6 +116,9 @@ module WorkerQueue
   , getWorkingLeases
   , getRetryZSet
   , getDeadZSet
+  , setValkeyKeyEx
+  , getValkeyKey
+  , incrValkeyCounter
   , RedisOp (..)
   , RedisSyncHandle (..)
   , startRedisSyncEngine
@@ -120,6 +128,8 @@ module WorkerQueue
   , scheduleRetryAsync
   , sendToDlqAsync
   , recordWorkingLeaseAsync
+  , incrementCounterAsync
+  , setKeyExAsync
 
     -- * Built-In YAML Cron Scheduler (`config/schedule.yml`)
   , Field (..)
@@ -189,7 +199,7 @@ import WorkerQueue.Frame
 import WorkerQueue.Json
 import WorkerQueue.Metrics
 import WorkerQueue.Queue
-import WorkerQueue.Redis
+import WorkerQueue.JobStore
 import WorkerQueue.Sidekiq
 import WorkerQueue.TimeoutManager
 import WorkerQueue.Worker

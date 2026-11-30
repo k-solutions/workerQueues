@@ -5,12 +5,14 @@
 
 module Main (main) where
 
-import Control.Concurrent (getNumCapabilities, threadDelay)
+import Control.Concurrent (forkIO, getNumCapabilities, newEmptyMVar, putMVar, takeMVar, threadDelay)
+import Control.Exception (bracket)
 import Control.Monad (forM_, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (FromJSON, ToJSON, object, (.=))
 import Data.Aeson qualified as Aeson
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as B8
 import Data.ByteString.Lazy qualified as BSL
 import Data.Int (Int64)
@@ -22,6 +24,21 @@ import Data.Word (Word64)
 import Database.SQLite.Simple qualified as SQLite
 import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Generics (Generic)
+import Network.Socket
+  ( AddrInfo (..)
+  , SocketType (Stream)
+  , accept
+  , bind
+  , close
+  , defaultHints
+  , getAddrInfo
+  , listen
+  , openSocket
+  , socketPort
+  , withSocketsDo
+  )
+import Network.Socket qualified as NS
+import Network.Socket.ByteString (recv, sendAll)
 import Text.Printf (printf)
 import WorkerQueue
 import WorkerQueue.Cron qualified as Cron
@@ -165,6 +182,7 @@ main = do
   runScenarioC
   runScenarioD
   runScenarioE
+  runScenarioF
 
   putStrLn "\nAll End-to-End Benchmark Scenarios completed and verified successfully."
 
@@ -691,8 +709,104 @@ runScenarioE = do
     logOps loggerCalls (logSec * 1e3)
 
 --------------------------------------------------------------------------------
--- Polling Helpers for Benchmark Synchronization
+-- Scenario F: Valkey RESP Read-Buffer A/B (Legacy IORef+recv vs Reusable ForeignPtr+recvBuf)
 --------------------------------------------------------------------------------
+
+runScenarioF :: IO ()
+runScenarioF = do
+  putStrLn "[Scenario F] Valkey RESP Read-Buffer A/B (Legacy vs Reusable)"
+  let reqCount = 20_000 :: Int
+      payload  = BS.replicate 512 120 -- 'x', ~512B payload
+      resp     = "$" <> B8.pack (show (BS.length payload)) <> "\r\n" <> payload <> "\r\n"
+
+      readRespCmd :: BS.ByteString -> NS.Socket -> IO (Maybe BS.ByteString)
+      readRespCmd initialBuf conn = go initialBuf
+        where
+          go acc = case parseOne acc of
+            Just rest -> pure (Just rest)
+            Nothing -> do
+              chunk <- recv conn 4096
+              if BS.null chunk then pure Nothing else go (acc <> chunk)
+          parseOne bs = do
+            (line1, after1) <- readLineBs bs
+            case B8.uncons line1 of
+              Just ('*', nbs) -> do
+                n <- fst <$> B8.readInt nbs
+                consumeBulks n after1
+              _ -> Nothing
+          consumeBulks 0 rest = Just rest
+          consumeBulks n rest = do
+            (l, afterLenLine) <- readLineBs rest
+            case B8.uncons l of
+              Just ('$', lenbs) -> do
+                len <- fst <$> B8.readInt lenbs
+                if len < 0
+                  then consumeBulks (n - 1) afterLenLine
+                  else
+                    let need = len + 2
+                    in if BS.length afterLenLine < need
+                         then Nothing
+                         else consumeBulks (n - 1) (BS.drop need afterLenLine)
+              _ -> Nothing
+          readLineBs bs =
+            let (l, r) = BS.breakSubstring "\r\n" bs
+            in if BS.null r then Nothing else Just (l, BS.drop 2 r)
+
+      runMode mode = withSocketsDo $ do
+        addr : _ <- getAddrInfo (Just defaultHints { addrSocketType = Stream }) (Just "127.0.0.1") (Just "0")
+        bracket (openSocket addr) close $ \lsock -> do
+          NS.setSocketOption lsock NS.ReuseAddr 1
+          bind lsock (NS.addrAddress addr)
+          listen lsock 16
+          port <- socketPort lsock
+          ready <- newEmptyMVar
+          let serveOne conn = do
+                mRest <- readRespCmd BS.empty conn
+                case mRest of
+                  Nothing -> pure ()
+                  Just rest -> do
+                    sendAll conn "+OK\r\n" -- CLIENT SETNAME
+                    let loop buf n
+                          | n >= reqCount = pure ()
+                          | otherwise = do
+                              mR <- readRespCmd buf conn
+                              case mR of
+                                Nothing   -> pure ()
+                                Just rest' -> sendAll conn resp >> loop rest' (n + 1)
+                    loop rest 0
+              acceptLoop = do
+                putMVar ready ()
+                bracket (fmap fst (accept lsock)) close serveOne
+          _ <- forkIO acceptLoop
+          takeMVar ready
+          let cfg = (defaultValkeyConfig "bench-read-buf")
+                { vkHost = "127.0.0.1"
+                , vkPort = fromIntegral port
+                , vkPoolSize = 1
+                , vkTimeoutMicros = 5_000_000
+                , vkReadMode = mode
+                }
+          bracket (newValkeyStore cfg) closeRedisStore $ \store -> do
+            let keys = [B8.pack ("k-" <> show i) | i <- [1 .. reqCount]]
+            startNs <- getMonotonicTimeNSec
+            forM_ keys $ \k -> do
+              v <- getValkeyKey store k
+              case v of
+                Just bs | bs == payload -> pure ()
+                _ -> error ("Unexpected Valkey read-buffer benchmark response for mode=" <> show mode)
+            endNs <- getMonotonicTimeNSec
+            let durSec = fromIntegral (endNs - startNs) / 1e9 :: Double
+                opsSec = fromIntegral reqCount / durSec
+            pure (durSec, opsSec)
+
+  (legSec, legOps) <- runMode ReadLegacy
+  (newSec, newOps) <- runMode ReadReusableBuffer
+  let speedup = newOps / legOps
+  printf "  - Requests: %d GET replies (512B payload) per mode\n" reqCount
+  printf "  - Legacy (IORef+recv):         %.0f ops/sec (%.3f s)\n" legOps legSec
+  printf "  - Reusable (ForeignPtr+recvBuf): %.0f ops/sec (%.3f s)\n" newOps newSec
+  printf "  - Speedup (reusable/legacy):   %.2fx\n\n" speedup
+
 
 waitUntilCounter :: IORef Int -> Int -> Int -> IO ()
 waitUntilCounter ref target maxWaitMicros = go 0

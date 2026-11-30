@@ -1,0 +1,28 @@
+jobs:
+  cluster_heartbeat:
+    cron: "* * * * *"
+    class: "HeartbeatCronWorker"
+    queue: "critical"
+    retry: 3
+    args:
+      cluster_name: "eu-central-valkey-cluster"
+      emit_metrics: true
+    description: "Publish worker node health and throughput heartbeat to Valkey every minute"
+
+  stale_session_cleanup:
+    cron: "*/5 * * * *"
+    class: "StaleSessionCleanupWorker"
+    queue: "low"
+    retry: 5
+    args:
+      max_age_minutes: 90
+    description: "Purge expired user sessions every 5 minutes"
+
+  ruby_daily_digest_cron:
+    cron: "0 4 * * *"
+    class: "RubyDigestMailerWorker"
+    queue: "default"
+    retry: 10
+    args:
+      digest_type: "daily_summary"
+    description: "Ruby-only cron job; skipped by Haskell capability validation"

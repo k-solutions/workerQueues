@@ -1,0 +1,165 @@
+================================================================================
+  1. Building Haskell workerQueues Valkey Worker Node (workerQueues-valkey-node)
+================================================================================
+Build profile: -w ghc-9.12.3 -O2
+In order, the following will be built (use -v for more details):
+ - workerQueues-0.1.0.0 (lib) (configuration changed)
+ - workerQueues-0.1.0.0 (exe:workerQueues-valkey-node) (configuration changed)
+Configuring library for workerQueues-0.1.0.0...
+Preprocessing library for workerQueues-0.1.0.0...
+Building library for workerQueues-0.1.0.0...
+[ 7 of 14] Compiling WorkerQueue.Redis ( src/WorkerQueue/Redis.hs, dist-newstyle/build/x86_64-linux/ghc-9.12.3/workerQueues-0.1.0.0/opt/build/WorkerQueue/Redis.o, dist-newstyle/build/x86_64-linux/ghc-9.12.3/workerQueues-0.1.0.0/opt/build/WorkerQueue/Redis.dyn_o ) [Source file changed]
+[ 9 of 14] Compiling WorkerQueue.Monad ( src/WorkerQueue/Monad.hs, dist-newstyle/build/x86_64-linux/ghc-9.12.3/workerQueues-0.1.0.0/opt/build/WorkerQueue/Monad.o, dist-newstyle/build/x86_64-linux/ghc-9.12.3/workerQueues-0.1.0.0/opt/build/WorkerQueue/Monad.dyn_o ) [WorkerQueue.Redis changed]
+[10 of 14] Compiling WorkerQueue.Dispatcher ( src/WorkerQueue/Dispatcher.hs, dist-newstyle/build/x86_64-linux/ghc-9.12.3/workerQueues-0.1.0.0/opt/build/WorkerQueue/Dispatcher.o, dist-newstyle/build/x86_64-linux/ghc-9.12.3/workerQueues-0.1.0.0/opt/build/WorkerQueue/Dispatcher.dyn_o ) [WorkerQueue.Monad changed]
+[11 of 14] Compiling WorkerQueue.Cron ( src/WorkerQueue/Cron.hs, dist-newstyle/build/x86_64-linux/ghc-9.12.3/workerQueues-0.1.0.0/opt/build/WorkerQueue/Cron.o, dist-newstyle/build/x86_64-linux/ghc-9.12.3/workerQueues-0.1.0.0/opt/build/WorkerQueue/Cron.dyn_o ) [WorkerQueue.Monad changed]
+[12 of 14] Compiling WorkerQueue.Engine ( src/WorkerQueue/Engine.hs, dist-newstyle/build/x86_64-linux/ghc-9.12.3/workerQueues-0.1.0.0/opt/build/WorkerQueue/Engine.o, dist-newstyle/build/x86_64-linux/ghc-9.12.3/workerQueues-0.1.0.0/opt/build/WorkerQueue/Engine.dyn_o ) [Source file changed]
+[13 of 14] Compiling WorkerQueue.Worker ( src/WorkerQueue/Worker.hs, dist-newstyle/build/x86_64-linux/ghc-9.12.3/workerQueues-0.1.0.0/opt/build/WorkerQueue/Worker.o, dist-newstyle/build/x86_64-linux/ghc-9.12.3/workerQueues-0.1.0.0/opt/build/WorkerQueue/Worker.dyn_o ) [WorkerQueue.Dispatcher changed]
+[14 of 14] Compiling WorkerQueue      ( src/WorkerQueue.hs, dist-newstyle/build/x86_64-linux/ghc-9.12.3/workerQueues-0.1.0.0/opt/build/WorkerQueue.o, dist-newstyle/build/x86_64-linux/ghc-9.12.3/workerQueues-0.1.0.0/opt/build/WorkerQueue.dyn_o ) [Source file changed]
+Configuring executable 'workerQueues-valkey-node' for workerQueues-0.1.0.0...
+Preprocessing executable 'workerQueues-valkey-node' for workerQueues-0.1.0.0...
+Building executable 'workerQueues-valkey-node' for workerQueues-0.1.0.0...
+[1 of 1] Compiling Main             ( app/ValkeyWorkerNode.hs, dist-newstyle/build/x86_64-linux/ghc-9.12.3/workerQueues-0.1.0.0/x/workerQueues-valkey-node/opt/build/workerQueues-valkey-node/workerQueues-valkey-node-tmp/Main.o ) [Source file changed]
+app/ValkeyWorkerNode.hs:326:17: warning: [GHC-18042] [-Wtype-defaults]
+    • Defaulting the type variable ‘t0’ to type ‘Integer’ in the following constraints
+        (Text.Printf.PrintfArg t0)
+          arising from a use of ‘printf’ at app/ValkeyWorkerNode.hs:326:17-22
+        (Read t0)
+          arising from a use of ‘readMaybe’
+          at app/ValkeyWorkerNode.hs:217:40-48
+        (Num t0)
+          arising from the literal ‘0’ at app/ValkeyWorkerNode.hs:217:23
+        (Ord t0)
+          arising from a use of ‘>’ at app/ValkeyWorkerNode.hs:329:28
+    • In a stmt of a 'do' block:
+        printf
+          "[Haskell %s @ %ds] total=%d (Invoice=%d Fraud=%d Ledger=%d | Cron HB=%d Clean=%d) Cache(E=%d T=%d M=%d)\n"
+          nodeIdStr elapsedSecs (snapCompleted snap) inv frd ldg hb cln
+          (jcsExactHits cStats) (jcsTemplateHits cStats) (jcsMisses cStats)
+      In the expression:
+        do threadDelay 2_000_000
+           inv <- readIORef invRef
+           frd <- readIORef frdRef
+           ldg <- readIORef ldgRef
+           ....
+      In an equation for ‘reportLoop’:
+          reportLoop elapsedSecs
+            = do threadDelay 2_000_000
+                 inv <- readIORef invRef
+                 frd <- readIORef frdRef
+                 ....
+    |
+326 |                 printf "[Haskell %s @ %ds] total=%d (Invoice=%d Fraud=%d Ledger=%d | Cron HB=%d Clean=%d) Cache(E=%d T=%d M=%d)\n"
+    |                 ^^^^^^
+
+[2 of 2] Linking dist-newstyle/build/x86_64-linux/ghc-9.12.3/workerQueues-0.1.0.0/x/workerQueues-valkey-node/opt/build/workerQueues-valkey-node/workerQueues-valkey-node [Objects changed]
+  -> Installed binary: /home/me/haskell/workerQueues/e2e-compose/bin/workerQueues-valkey-node
+
+================================================================================
+  2. Building Ruby/Sidekiq Image & Starting 6-Container E2E Podman Compose Stack
+     - valkey               (Valkey 8 Alpine shared broker)
+     - rails-producer-1..3  (3 Rails containers submitting random tasks)
+     - haskell-worker       (Haskell workerQueues -O2, +RTS -N, 3 CPUs / 4 GB)
+     - sidekiq-worker       (Ruby Sidekiq server)
+================================================================================
+STEP 1/5: FROM docker.io/library/ruby:3.3-alpine
+STEP 2/5: WORKDIR /app
+--> Using cache 6305ab28d72989b816e9500e3c59bbca83162aad1d03b5dd35013ec73c8c21a3
+--> 6305ab28d729
+STEP 3/5: COPY Gemfile /app/Gemfile
+--> Using cache 7d46c4eb579cc50412bbba55c0a4ece9db85f5da860ad63557f1fd6fb30182db
+--> 7d46c4eb579c
+STEP 4/5: RUN bundle config set --local without 'development test' &&     bundle install --jobs=4 --retry=3
+--> Using cache b4318d964349d79123a534ad82d9d1eb2dd420a5cd29f95bdc35c7ee2eb9f705
+--> b4318d964349
+STEP 5/5: COPY rails_producer.rb sidekiq_workers.rb /app/
+--> Using cache f78771d265fbe8bd720f2964586bc514ea6dd14902fd7c33936c99b1edad52ca
+COMMIT wq-e2e-ruby-sidekiq:latest
+--> f78771d265fb
+Successfully tagged localhost/wq-e2e-ruby-sidekiq:latest
+f78771d265fbe8bd720f2964586bc514ea6dd14902fd7c33936c99b1edad52ca
+650ff8153447d257696648bc63a77522cf6e760145be45ce65a408a918229915
+f78771d265fbe8bd720f2964586bc514ea6dd14902fd7c33936c99b1edad52ca
+c7ad82d709364125bae674ca1a5e20f2ae645e25875111cb31ef4928795d950a
+397fc6a0083ec225d68dd9076bbb9420ef83a6c6e20ce78c7f5d33e02e689337
+83956aab21b307b9347a4ad292226a0c141496c4d03c923c6449b9c2b30a8bad
+ad447bee4131477a6b82a9b9309372168aaaf91690eb80ce079e37d312af481b
+eef3dec2aa1ba41bc94f0d7d72c1778f49852a9d00b4e40b1e332dbea2cfd80e
+152f7e09cd7dee23c9104ddd6f654c4a77e69fd48cc0754c10863c745ab49d8a
+a2564679e0840b77e3fb5bd6650e87f9c9210c5c78771d909056d37d80c834c0
+wq-e2e-valkey
+wq-e2e-rails-producer-1
+wq-e2e-rails-producer-2
+wq-e2e-rails-producer-3
+wq-e2e-haskell-worker
+wq-e2e-sidekiq-worker
+
+================================================================================
+  3. Live Benchmark Execution (Waiting for Haskell & Ruby Workers to Drain)
+================================================================================
+[sidekiq-worker] Starting Ruby Sidekiq (concurrency 25)
+[haskell-worker] Starting workerQueues node with +RTS -N (cores=16)
+================================================================================
+  workerQueues Valkey Worker Node Starting (haskell-wq-node-1)
+  Valkey Endpoint: valkey:6379 | Schedule: /workspace/e2e-compose/config/schedule.yml
+================================================================================
+[Cron] Validated 2 executable cron jobs (skipped Ruby-only cron jobs: ["ruby_daily_digest_cron"])
+[Cron Heartbeat #1] node=haskell-wq-node-1 completed=0 cron=1
+================================================================================
+  [Ruby Sidekiq Server] Initialized for classes: ActionMailerDeliveryWorker, ActiveStorageAnalyzeWorker, WebhookNotificationWorker
+  Leaving Haskell workerQueues tasks untouched on shared queues!
+================================================================================
+[Cron Heartbeat #2] node=haskell-wq-node-1 completed=8640 cron=2
+[Haskell haskell-wq-node-1 @ 2s] total=10941 (Invoice=3896 Fraud=3700 Ledger=3343 | Cron HB=2 Clean=0) Cache(E=4 T=10887 M=60)
+[Cron Heartbeat #3] node=haskell-wq-node-1 completed=14538 cron=3
+[Haskell haskell-wq-node-1 @ 4s] total=18710 (Invoice=6700 Fraud=5950 Ledger=6057 | Cron HB=3 Clean=0) Cache(E=4 T=18687 M=60)
+[Cron Heartbeat #4] node=haskell-wq-node-1 completed=19592 cron=5
+  -> Haskell fully drained at 4.68s
+[Haskell haskell-wq-node-1 @ 6s] total=19805 (Invoice=7100 Fraud=6400 Ledger=6300 | Cron HB=4 Clean=1) Cache(E=4 T=19737 M=61)
+[Cron Heartbeat #5] node=haskell-wq-node-1 completed=19805 cron=6
+  -> Ruby fully drained at 5.83s
+
+================================================================================
+  4. Final Valkey End-to-End Multi-Container Telemetry Report
+================================================================================
+  [Rails Producer Containers]
+    - rails-producer-1 enqueued:          10000 tasks
+    - rails-producer-2 enqueued:          10000 tasks
+    - rails-producer-3 enqueued:          10000 tasks
+
+  [Haskell workerQueues Tasks (3 Sidekiq Classes + 2 Cron Classes)]
+    - Total Enqueued for Haskell:         19800
+    - Total Processed by Haskell:         19806
+    - InvoiceSettlementWorker (critical): 7100 / 7100
+    - FraudRiskScoringWorker  (critical): 6400 / 6400
+    - LedgerBatchRollupWorker (default):  6300 / 6300
+    - HeartbeatCronWorker     (cron):     5 executions
+    - StaleSessionCleanup     (cron):     1 executions
+    - Latest Valkey Heartbeat Payload:    {"cluster":"eu-central-valkey-cluster","completed_jobs":19806,"cron_triggered":7,"heartbeat_seq":6,"node_id":"haskell-wq-node-1","timestamp_epoch":1.7959693428375003e9}
+
+  [Real Ruby Sidekiq Worker Container (3 Ruby Classes)]
+    - Total Enqueued for Ruby Sidekiq:    10200
+    - Total Processed by Ruby Sidekiq:    10200
+    - ActionMailerDeliveryWorker:         4050 / 4050
+    - ActiveStorageAnalyzeWorker:         3650 / 3650
+    - WebhookNotificationWorker:          2500 / 2500
+
+  [Remaining Valkey Queue Depths]
+    - queue:critical: 0 | queue:default: 0 | queue:low: 0
+
+    - wq:working:haskell-wq-node-1 (in-flight leases): 0 | retry ZSET: 0 | schedule ZSET: 0
+
+  [Valkey Connection Health]
+    - Haskell pooled clients:             3 (name=wq:haskell-wq-node-1, configured pool=24)
+    - connected_clients:                  30 | blocked_clients: 0
+    - rejected_connections:               0 | total_connections_received: 85
+    - total_commands_processed:           166821
+    - Verdict: OK (no rejected connections; Haskell pool bounded)
+
+  [Timed Full Drain (start -> every enqueued job processed)]
+    - Haskell drained in: 4.68s | Ruby drained in: 5.83s | All drained in: 5.84s
+    - Haskell: 4232 jobs/s | Ruby: 1750 jobs/s | Combined: 5138 jobs/s
+================================================================================
+
+================================================================================
+  Tearing down Podman Compose E2E stack...
+================================================================================

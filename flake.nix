@@ -52,6 +52,8 @@
             pkgs.postgresql
             pkgs.sqlite
             pkgs.zlib
+            pkgs.opencode
+            # pkgs.aider-chat-help
           ];
 
           # Ensure Cabal and HLS can locate libpq and sqlite3 headers on NixOS

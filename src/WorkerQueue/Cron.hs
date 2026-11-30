@@ -58,7 +58,7 @@ import           WorkerQueue.Metrics         (Metrics, incCronTriggered,
                                               incEnqueued)
 import           WorkerQueue.Monad           (WorkerEnv (..))
 import           WorkerQueue.Queue           (MultiPriorityQueue, enqueueFrame)
-import           WorkerQueue.Redis           (RedisSyncHandle, acquireCronLock,
+import           WorkerQueue.JobStore        (RedisSyncHandle, acquireCronLock,
                                               recordWorkingLeaseAsync, rshStore)
 import           WorkerQueue.Sidekiq         (frameToSidekiqJson)
 

@@ -9,7 +9,7 @@
 
 `workerQueues` is an ultra-high-throughput, low-latency, **Sidekiq-compatible background job processing library** implemented in Haskell (GHC 9.12 / `GHC2024`). Downstream Haskell worker services import `workerQueues`, register their domain-specific `JobPayload` types and `JobHandler ctx a` (`a -> WorkerM ctx ()`) callbacks into a `Dispatcher ctx`, and launch the engine against shared **Redis/Valkey**, **PostgreSQL (`beam-postgres`)**, and **SQLite (`beam-sqlite`)** infrastructure alongside existing **Ruby on Rails (`Sidekiq::Client` / `ActiveJob`)** applications and **YAML cron schedules (`config/schedule.yml`)**.
 
-By combining **Warp's system-level performance techniques** (as detailed in *The Performance of Open Source Software: Warp*) with a **zero-cost `newtype WorkerM ctx a = WorkerM (ReaderT (JobContext ctx) IO a)` handler monad** (eliminating manual handle threading while compiling down to plain `IO` at zero runtime cost), **prefetched/write-through in-memory `TBQueue`s backed by asynchronous Redis/Valkey persistence**, **capability-aware Lua filtering**, and **hybrid zero-copy binary+JSON framing**, this library achieves maximum execution speed, rapid compilation, and deterministic resource safety.
+By combining **Warp's system-level performance techniques** (as detailed in *The Performance of Open Source Software: Warp*) with a **zero-cost `newtype WorkerM ctx a = WorkerM (ReaderT (JobContext ctx) IO a)` handler monad** (eliminating manual handle threading while compiling down to plain `IO` at zero runtime cost), **prefetched/write-through in-memory `TBQueue`s backed by asynchronous Redis/Valkey persistence**, **capability-aware Lua filtering**, **hybrid zero-copy binary+JSON framing**, and a **pooled RESP2 Valkey client with reusable per-connection read buffers**, this library achieves maximum execution speed, rapid compilation, and deterministic resource safety.
 
 ### Core Architectural Goals
 1. **Ergonomic, Zero-Overhead `WorkerM ctx` Library API (`ReaderT (JobContext ctx) IO`):** Provide a clean `a -> WorkerM ctx ()` handler API where `JobContext ctx` bundles `WorkerEnv ctx`, `JobTicket`, and `JobHeader`. Built-in combinators (`tickleLease`, `checkLease`, `runPgBeam`, `runSqliteBeam`, `getAppContext`, `logInfo`) require zero handle plumbing.
@@ -140,35 +140,44 @@ Rails applications enqueue standard Sidekiq JSON objects (both direct `Sidekiq::
 ```
 Because Ruby Sidekiq workers and Haskell workers may share Redis queues (`queue:critical`, `queue:default`, `queue:low`) and sorted sets (`schedule`, `retry`), **the library guarantees Haskell workers only consume jobs registered in `Dispatcher ctx`**:
 1. **Static Handler Registration (`Dispatcher ctx`):** `newDispatcher` builds an immutable lookup table of handlers and derives the whitelist of executable class tags (`registeredClasses :: HashSet ByteString`).
-2. **Atomic Redis Lua Filtering (`EVALSHA`):** The **Redis Batch Fetcher** executes a pre-loaded Lua script that inspects the tail of configured `queue:<name>` lists (and due entries in `schedule` / `retry` ZSETs). It checks `payload["wrapped"] or payload["class"]` against the `registeredClasses` whitelist:
-   - **Match (Executable by Haskell):** Atomically removes the job from `queue:<name>`, records the lease in `wq:working:<node_id>`, and returns it to Haskell to be framed into the in-memory `TBQueue`.
+2. **Atomic Redis Lua Filtering (`EVAL`):** The **Redis Batch Fetcher** executes the capability-aware Lua script embedded in `WorkerQueue.JobStore` via `EVAL` (the implementation does not pre-register the script with `SCRIPT LOAD` / `EVALSHA`). It scans the tail of configured `queue:<name>` lists and due entries in `schedule` / `retry` ZSETs, checking `payload["wrapped"] or payload["class"]` against the `registeredClasses` whitelist:
+   - **Bounded tail scan:** `claimExecutableBatchLua` inspects at most `chunk = max(max_claim * 2, 256)` entries per `LRANGE` window and stops after `max_scan = max(max_claim * 64, 8192)` inspected entries. A shared queue dominated by Ruby-only jobs therefore cannot force a full-list walk on every fetch; `kept = scanned - removed` keeps the next window aligned to the not-yet-inspected tail.
+   - **Match (Executable by Haskell):** Atomically removes the job from `queue:<name>` (`LREM ... -1`), records the lease in `wq:working:<node_id>`, and returns it to Haskell to be framed into the in-memory `TBQueue`.
    - **Non-Match (Ruby-only or external job):** Leaves the job untouched in Redis so Ruby Sidekiq processes can consume it normally.
 
 ```lua
--- Atomic Capability-Aware Batch Claim Lua Script (EVALSHA)
+-- Atomic Capability-Aware Batch Claim Lua Script (EVAL)
 -- KEYS[1] = queue key (e.g. "queue:default")
 -- KEYS[2] = working hash key (e.g. "wq:working:node-1")
 -- ARGV[1] = max batch size (e.g. 64)
 -- ARGV[2..N] = registered Haskell class names from Dispatcher
 local allowed = {}
 for i = 2, #ARGV do allowed[ARGV[i]] = true end
-
 local batch = {}
 local max_claim = tonumber(ARGV[1])
-local items = redis.call('LRANGE', KEYS[1], -max_claim * 2, -1)
-
-for i = #items, 1, -1 do
-  if #batch >= max_claim then break end
-  local raw = items[i]
-  local ok, job = pcall(cjson.decode, raw)
-  if ok and type(job) == 'table' then
-    local cls = job['wrapped'] or job['class']
-    if cls and allowed[cls] and job['jid'] then
-      redis.call('LREM', KEYS[1], -1, raw)
-      redis.call('HSET', KEYS[2], job['jid'], raw)
-      table.insert(batch, raw)
+local chunk = math.max(max_claim * 2, 256)
+local max_scan = math.max(max_claim * 64, 8192)
+local scanned, removed = 0, 0
+while #batch < max_claim and scanned < max_scan do
+  local kept = scanned - removed
+  local items = redis.call('LRANGE', KEYS[1], -(kept + chunk), -(kept + 1))
+  if #items == 0 then break end
+  for i = #items, 1, -1 do
+    if #batch >= max_claim then break end
+    local raw = items[i]
+    scanned = scanned + 1
+    local ok, job = pcall(cjson.decode, raw)
+    if ok and type(job) == 'table' then
+      local cls = job['wrapped'] or job['class']
+      if cls and allowed[cls] and job['jid'] then
+        redis.call('LREM', KEYS[1], -1, raw)
+        redis.call('HSET', KEYS[2], job['jid'], raw)
+        table.insert(batch, raw)
+        removed = removed + 1
+      end
     end
   end
+  if #items < chunk then break end
 end
 return batch
 ```
@@ -197,6 +206,28 @@ jobs:
 ```
 - **Capability Validation:** On startup, the library's cron scheduler filters/validates `config/schedule.yml` entries against `registeredClasses` in `Dispatcher ctx`, ensuring a node only schedules/executes cron tasks whose `class` handler is registered.
 - **Multi-Node Deduplication:** On every cron tick (`epoch_minute`), the scheduler executes `SET wq:cron:lock:<job_name>:<epoch_minute> <node_id> NX EX 90` on Redis/Valkey. Only the winning node enqueues the job frame into the write-through `TBQueue` and Redis `wq:working:<node_id>`.
+
+#### C. Networked Valkey Client & Read-Buffer Modes (`WorkerQueue.JobStore` / `WorkerQueue.JobStore.Transport`)
+`RedisStore` has two interchangeable backends: `newRedisStore` (STM-backed in-memory, used by tests and simulations) and `newValkeyStore` (pooled TCP RESP2 against Redis/Valkey). The store state machine and async sync engine live in `WorkerQueue.JobStore`; the low-level RESP2 transport lives in `WorkerQueue.JobStore.Transport`. The live backend is configured with:
+
+```haskell
+data ValkeyReadMode = ReadLegacy | ReadReusableBuffer
+
+data ValkeyConfig = ValkeyConfig
+  { vkHost          :: !String
+  , vkPort          :: !Int
+  , vkNodeId        :: !ByteString
+  , vkPoolSize      :: !Int
+  , vkTimeoutMicros :: !Int          -- ^ Hard per-command deadline (default 5s)
+  , vkReadMode      :: !ValkeyReadMode
+  }
+
+defaultValkeyConfig :: ByteString -> ValkeyConfig
+```
+
+- Defaults: `127.0.0.1:6379`, pool size `16`, 5-second per-command timeout, and `ReadReusableBuffer`.
+- `ReadReusableBuffer` allocates one fixed 32 KiB pinned buffer per connection and reuses it for every RESP reply; `ReadLegacy` retains the old append-only `ByteString` path for A/B comparison. See §8.8 for the measured difference.
+- Connections set `TCP_NODELAY` / `SO_KEEPALIVE`, a 5-second connect deadline, and a stable `CLIENT SETNAME wq:<node_id>`; the async sync engine coalesces writes into one pipelined round trip.
 
 ### 3.3 Hybrid Zero-Copy Binary Framing & Typed JSON Handler Codec
 To avoid keeping parsed JSON ASTs (`Aeson.Value`) on the GHC heap while sitting in queues, every job envelope is stored in a single pinned `ByteString` with a **64-byte (single CPU cache-line) little-endian binary header** followed by zero-copy slices:
@@ -673,7 +704,7 @@ Because `workerQueues` is a library, concrete benchmark worker tasks (`BenchSett
 
 ## 8. Profiling-Driven Optimisations & JSON Parameter Caching Architecture (`WorkerQueue.Json`)
 
-By profiling the end-to-end benchmark suite under GHC's multi-core cost-centre profiler (`cabal bench --enable-profiling --benchmark-options='+RTS -N -p -s -RTS'`), eight targeted system and algorithmic optimisations were applied across the library, reducing total profiler CPU ticks by **15.28x** (`8,571` -> `561` ticks) and total heap allocation by **78.2%** (`2.21 GB` -> `481 MB`).
+By profiling the end-to-end benchmark suite under GHC's multi-core cost-centre profiler (`cabal bench --enable-profiling --benchmark-options='+RTS -N -p -s -RTS'`), a series of targeted system and algorithmic optimisations were applied across the library, reducing total profiler CPU ticks by **15.28x** (`8,571` -> `561` ticks) and total heap allocation by **78.2%** (`2.21 GB` -> `481 MB`). A later real-Valkey E2E profiling round added the reusable RESP read-buffer optimisation described in §8.8.
 
 ### 8.1 Dedicated JSON Processing Worker Pool (`cfgJsonWorkerCount`)
 - **Problem:** In the baseline architecture, the Redis fetcher thread parsed Sidekiq JSON envelopes and enqueued frames one-by-one into `MultiPriorityQueue`, while execution workers decoded JSON `args` via `Aeson.eitherDecodeStrict'` on the critical path.
@@ -706,19 +737,20 @@ By profiling the end-to-end benchmark suite under GHC's multi-core cost-centre p
   - Added a 16,384-slot lock-free ring buffer `dispReadyRing :: !(Vector (IORef (ReadySlot ctx)))` indexed by `fromIntegral (hdrJobId hdr) .&. 16383`.
   - Dedicated JSON workers write `ReadySlot jId (handler val)` into `dispReadyRing`, and execution workers atomically claim the pre-bound `WorkerM ctx ()` action in `dispatchZeroCopy` in a single array index read—requiring **zero `ByteString` hashing and zero `HashMap` lookups** on the worker thread.
 
-### 8.5 Batched STM Enqueue & Capability Skip-Prefix Cursor (`WorkerQueue.Queue` & `WorkerQueue.Redis`)
+### 8.5 Batched STM Enqueue & Capability Skip-Prefix Cursor (`WorkerQueue.Queue` & `WorkerQueue.JobStore`)
 - **Problem:**
   - Single-item `enqueueFrame` calls caused 10,000 individual STM commits and woke all 32 sleeping worker threads per item (`$wreadTBQueue` accounted for **73.8% of total CPU time** in the baseline profile).
   - Shared Redis queues containing Ruby-only Sidekiq jobs at the head were re-scanned from index 0 on every batch poll.
 - **Optimisation:**
   - `enqueuePriorityFramesBatch` commits an entire claimed batch (`256` frames) into `qCritical`, `qDefault`, and `qLow` inside a **single `atomically` transaction**, eliminating STM wakeup storms.
-  - `QueueState !(HashSet ByteString) !Int !(Seq ByteString)` in `WorkerQueue.Redis` tracks the verified non-executable prefix length (`qsSkipPrefix`) and splits via `Seq.splitAt` in $O(\log k)$ finger-tree time so untouched Ruby jobs are inspected only once.
+  - `QueueState !(HashSet ByteString) !Int !(Seq ByteString)` in the in-memory `RedisStore` tracks the verified non-executable prefix length (`qsSkipPrefix`) and splits via `Seq.splitAt` in $O(\log k)$ finger-tree time so untouched Ruby jobs are inspected only once.
+  - The networked Valkey fetcher applies the same principle server-side: `claimExecutableBatchLua` walks the list tail in bounded `LRANGE` chunks and gives up after `max_scan` inspected entries, rather than re-reading the whole list when Ruby-only jobs dominate the queue.
 
 ### 8.6 Zero-Copy `plusForeignPtr` Slicing, Monotonic Lease Clock & Pool Stripe Tuning
 - **Pointer-Arithmetic Header Slicing (`WorkerQueue.Frame`):** Replaced 8 `BS.take`/`BS.drop` calls in `decodeHeaderZeroCopy` with direct `BSI.BS (plusForeignPtr fp offset) len` construction.
 - **Monotonic Clock in `TimeoutManager` (`WorkerQueue.TimeoutManager`):** Replaced `realToFrac <$> getPOSIXTime` (which allocated 20,000 foreign `CTimespec` buffers and executed `BigNat` `gcd` + `Rational` division on every `registerJob` and `tickleLease`) with `GHC.Clock.getMonotonicTime :: IO Double`, reducing lease management overhead to `0.0%` CPU and `0.0%` allocation.
-- **Database Pool Stripe Tuning (`WorkerQueue.Database`):** Configured `newPostgresPool` with `min maxConns numCapabilities` capability-local stripes for multi-writer PostgreSQL concurrency, while keeping `newSqliteWalPool` on a single GHC-managed stripe (`setNumStripes (Just 1)`) to serialize SQLite single-writer checkout without triggering C-level `SQLITE_BUSY` sleep backoff.
-- **Strategic `{-# INLINE #-}` / `{-# INLINABLE #-}` Pragmas & `-O2`:** Marked all hot-path functions across `WorkerQueue.Frame`, `WorkerQueue.Json`, `WorkerQueue.Queue`, `WorkerQueue.Redis`, `WorkerQueue.Sidekiq`, `WorkerQueue.TimeoutManager`, `WorkerQueue.Metrics`, `WorkerQueue.Database`, and `WorkerQueue.Worker` (`runWorkerM` and all `WorkerM ctx` combinators) with `{-# INLINE #-}`, enabling GHC `-O2` to unbox and specialise across module boundaries.
+- **Connection Pool Stripe Tuning (`WorkerQueue.Database` & `WorkerQueue.JobStore`):** Configured `newPostgresPool` with `min maxConns numCapabilities` capability-local stripes for multi-writer PostgreSQL concurrency, while keeping `newSqliteWalPool` on a single GHC-managed stripe (`setNumStripes (Just 1)`) to serialize SQLite single-writer checkout without triggering C-level `SQLITE_BUSY` sleep backoff. `newValkeyStore` targets roughly four pooled connections per stripe, capped by `vkPoolSize` and `getNumCapabilities`, avoiding both the `poolMaxResources must not be smaller than numStripes` startup failure on high-core hosts and 1-2 connection stripes that would serialize the fetcher, sync, cron, and worker threads behind each other.
+- **Strategic `{-# INLINE #-}` / `{-# INLINABLE #-}` Pragmas & `-O2`:** Marked all hot-path functions across `WorkerQueue.Frame`, `WorkerQueue.Json`, `WorkerQueue.Queue`, `WorkerQueue.JobStore`, `WorkerQueue.JobStore.Transport`, `WorkerQueue.Sidekiq`, `WorkerQueue.TimeoutManager`, `WorkerQueue.Metrics`, `WorkerQueue.Database`, and `WorkerQueue.Worker` (`runWorkerM` and all `WorkerM ctx` combinators) with `{-# INLINE #-}`, enabling GHC `-O2` to unbox and specialise across module boundaries.
 
 ### 8.7 Four-Stage Profiling & Benchmark Progression (`workerQueues-bench.prof`)
 
@@ -734,3 +766,23 @@ By profiling the end-to-end benchmark suite under GHC's multi-core cost-centre p
 | **`decodeWithParamCache` Cost** | N/A | `4.0%` (`HM.size`) + `3.1%` | `3.1%` CPU / `1.4%` alloc | **`1.2%` CPU / `0.9%` alloc** | **99.99% template cache hit rate** |
 | **Worker Payload Lookup Cost** | `2.9%` alloc (`Aeson`) | `1.9%` CPU (`lookupPrewarmed`) | `1.9%` CPU / `0.2%` alloc | **`0.0%` CPU / `0.0%` alloc** | **Eliminated via `dispReadyRing`** |
 | **`TimeoutManager` Lease Cost** | `2.1%` CPU (`getPOSIXTime`) | `1.9%` CPU (`CTimespec`/`BigNat`) | `1.9%` CPU (`CTimespec`/`BigNat`) | **`0.0%` CPU / `0.0%` alloc** | **Eliminated via `getMonotonicTime`** |
+
+### 8.8 Reusable Per-Connection Valkey RESP Read Buffer (`WorkerQueue.JobStore.Transport`)
+
+- **Problem:** The original networked Valkey client accumulated every RESP reply in an immutable per-connection `ByteString` (`buf <> chunk`) and allocated a fresh `ByteString` for each socket `recv`. In the real 6-container E2E profile, the top-level `recv` cost centre alone accounted for **30.2% of total allocation**, with additional allocation from builder/`ByteString` intermediates while reading claimed job JSON.
+- **Optimisation (`WorkerQueue.JobStore.Transport`):**
+  - Added `ValkeyReadMode = ReadLegacy | ReadReusableBuffer` exposed as `ValkeyConfig.vkReadMode`; `ReadReusableBuffer` is the default, and the shipped Valkey worker exposes `WQ_VALKEY_READ_MODE=legacy|reusable` for A/B measurement. `ReadLegacy` remains as the byte-for-byte baseline path.
+  - In `ReadReusableBuffer` mode, each connection allocates one fixed **32 KiB `ForeignPtr Word8`** (`valkeyReadBufferSize`) at open; the `(start, end)` cursors live in a single `IORef (Int, Int)` and `recvBuf` reads directly into the buffer tail, so the hot path no longer allocates a `ByteString` per `recv`.
+  - `fillReadBuffer` compacts unconsumed bytes to the front with `moveBytes` (overlap-safe `memmove`) only when the tail is full. `bufferedSlice` exposes the buffered region as a zero-copy `ByteString` view.
+  - `readRespLineReusable` parses RESP header/status/error lines from zero-copy slices; status/error payloads are `BS.copy`-detached because they outlive the buffer. `readRespExactReusable` copies out only the final reply payload; replies larger than 32 KiB take the dedicated exact-size `readLargeBulk` path. A RESP line that fills the whole buffer is rejected as malformed instead of growing without bound.
+  - Every command and pipeline is wrapped in `withValkeyTimeout` with a hard 5-second async deadline (`vkTimeoutMicros`), and connections use `TCP_NODELAY`, `SO_KEEPALIVE`, a 5-second connect timeout, and a stable `CLIENT SETNAME wq:<node_id>`.
+  - The async sync engine still coalesces acks, retries, DLQ moves, lease records, counters, and `SET EX` operations into a single `execValkeyPipeline` round trip.
+
+**Measured A/B result** (`e2e-compose/wq-valkey-legacy.prof` vs. `e2e-compose/wq-valkey-reusable.prof`, profiled real Valkey E2E stack):
+
+| Metric | `ReadLegacy` | `ReadReusableBuffer` | Change |
+| :--- | ---: | ---: | :--- |
+| **Profiler CPU Ticks (`-prof`)** | `3,910 ticks` (`1.26 s`) | **`2,248 ticks` (`0.72 s`)** | **42.5% fewer ticks / 42.9% less profiled time** |
+| **Total Heap Allocation (`-prof`)** | `821,823,144 B` | **`635,389,920 B`** | **22.7% less heap allocated** |
+| **Top-level `recv` Cost Centre** | `0.8%` CPU / `30.2%` alloc | **absent** (direct `recvBuf`; remaining inherited receive allocation `≈2.2%`) | **Hot-path receive allocation removed** |
+| **Socket Read Path** | `ByteString` append + per-`recv` allocation | **pinned 32 KiB buffer + `memmove` compaction + zero-copy slices** | **No per-`recv` `ByteString`** |

@@ -1,0 +1,125 @@
+name: workerqueues-e2e-bench
+
+services:
+  # ----------------------------------------------------------------------------
+  # 1. Shared Valkey Persistence Instance (Serving Rails, Sidekiq & workerQueues)
+  # ----------------------------------------------------------------------------
+  valkey:
+    image: docker.io/valkey/valkey:8-alpine
+    container_name: wq-e2e-valkey
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 1s
+      timeout: 2s
+      retries: 15
+
+  # ----------------------------------------------------------------------------
+  # 2. Three Concurrent Rails Producer Containers Submitting Random Tasks
+  # ----------------------------------------------------------------------------
+  rails-producer-1:
+    build:
+      context: ./ruby
+      dockerfile: Containerfile
+    image: wq-e2e-ruby-sidekiq:latest
+    container_name: wq-e2e-rails-producer-1
+    depends_on:
+      valkey:
+        condition: service_healthy
+    environment:
+      REDIS_URL: "redis://valkey:6379/0"
+      PRODUCER_ID: "rails-producer-1"
+      TOTAL_BATCHES: "${TOTAL_BATCHES:-200}"
+      BATCH_SIZE: "${BATCH_SIZE:-50}"
+      BATCH_PAUSE_SEC: "${BATCH_PAUSE_SEC:-0.01}"
+    command: ["bundle", "exec", "ruby", "rails_producer.rb"]
+
+  rails-producer-2:
+    image: wq-e2e-ruby-sidekiq:latest
+    container_name: wq-e2e-rails-producer-2
+    depends_on:
+      valkey:
+        condition: service_healthy
+      rails-producer-1:
+        condition: service_started
+    environment:
+      REDIS_URL: "redis://valkey:6379/0"
+      PRODUCER_ID: "rails-producer-2"
+      TOTAL_BATCHES: "${TOTAL_BATCHES:-200}"
+      BATCH_SIZE: "${BATCH_SIZE:-50}"
+      BATCH_PAUSE_SEC: "${BATCH_PAUSE_SEC:-0.01}"
+    command: ["bundle", "exec", "ruby", "rails_producer.rb"]
+
+  rails-producer-3:
+    image: wq-e2e-ruby-sidekiq:latest
+    container_name: wq-e2e-rails-producer-3
+    depends_on:
+      valkey:
+        condition: service_healthy
+      rails-producer-1:
+        condition: service_started
+    environment:
+      REDIS_URL: "redis://valkey:6379/0"
+      PRODUCER_ID: "rails-producer-3"
+      TOTAL_BATCHES: "${TOTAL_BATCHES:-200}"
+      BATCH_SIZE: "${BATCH_SIZE:-50}"
+      BATCH_PAUSE_SEC: "${BATCH_PAUSE_SEC:-0.01}"
+    command: ["bundle", "exec", "ruby", "rails_producer.rb"]
+
+  # ----------------------------------------------------------------------------
+  # 3. Haskell workerQueues Node (Dedicated Container)
+  #    Host-built binary via /nix/store mount. RTS concurrency +RTS -N (min 3).
+  #    Resource-pinned: 3 CPU cores, 4 GB RAM.
+  # ----------------------------------------------------------------------------
+  haskell-worker:
+    image: wq-e2e-ruby-sidekiq:latest
+    container_name: wq-e2e-haskell-worker
+    depends_on:
+      valkey:
+        condition: service_healthy
+      rails-producer-1:
+        condition: service_started
+    environment:
+      VALKEY_HOST: "valkey"
+      VALKEY_PORT: "6379"
+      NODE_ID: "haskell-wq-node-1"
+      SCHEDULE_PATH: "/workspace/e2e-compose/config/schedule.yml"
+      CRON_TICK_MS: "1500"
+      RUN_DURATION_SECS: "${RUN_DURATION_SECS:-0}"
+      SQLITE_PATH: "/tmp/wq_valkey_e2e.sqlite3"
+      HS_THREADS: "${HS_THREADS:-}"  # empty => +RTS -N (all cores)
+      WQ_PROFILE_OUT: "${WQ_PROFILE_OUT:-}"  # non-empty => +RTS -p -po <path>
+      WQ_VALKEY_READ_MODE: "${WQ_VALKEY_READ_MODE:-reusable}"  # legacy|reusable
+    volumes:
+      - /nix/store:/nix/store:ro
+      - ..:/workspace:ro
+    command: ["/bin/sh", "/workspace/e2e-compose/run-haskell-worker.sh"]
+    deploy:
+      resources:
+        reservations:
+          cpus: "3"
+          memory: 4G
+        limits:
+          cpus: "3"
+          memory: 4G
+
+  # ----------------------------------------------------------------------------
+  # 4. Ruby Sidekiq Worker (Dedicated Container)
+  #    Processes Ruby-only Sidekiq jobs on the same shared queues.
+  # ----------------------------------------------------------------------------
+  sidekiq-worker:
+    image: wq-e2e-ruby-sidekiq:latest
+    container_name: wq-e2e-sidekiq-worker
+    depends_on:
+      valkey:
+        condition: service_healthy
+      rails-producer-1:
+        condition: service_started
+    environment:
+      REDIS_URL: "redis://valkey:6379/0"
+      SIDEKIQ_CONCURRENCY: "${SIDEKIQ_CONCURRENCY:-25}"
+    command: ["/bin/sh", "/workspace/e2e-compose/run-sidekiq-worker.sh"]
+    volumes:
+      - ..:/workspace:ro

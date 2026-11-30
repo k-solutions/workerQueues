@@ -5,12 +5,13 @@
 
 module Main (main) where
 
-import Control.Concurrent (forkIO, threadDelay)
-import Control.Exception (catch, throwIO)
+import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
+import Control.Exception (bracket, catch, throwIO)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (FromJSON, ToJSON, object, (.=))
 import Data.Aeson qualified as Aeson
 import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as B8
 import Data.ByteString.Lazy qualified as BSL
 import Data.HashSet qualified as HS
 import Data.Int (Int64)
@@ -21,6 +22,21 @@ import Data.Time.Clock (UTCTime (..), secondsToDiffTime)
 import Data.Word (Word8, Word16, Word64)
 import Database.SQLite.Simple qualified as SQLite
 import GHC.Generics (Generic)
+import Network.Socket
+  ( AddrInfo (..)
+  , SocketType (Stream)
+  , accept
+  , bind
+  , close
+  , defaultHints
+  , getAddrInfo
+  , listen
+  , openSocket
+  , socketPort
+  , withSocketsDo
+  )
+import Network.Socket qualified as NS
+import Network.Socket.ByteString (recv, sendAll)
 import Test.Tasty (TestTree, defaultMain, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase, (@?=))
 import Test.Tasty.QuickCheck as QC
@@ -265,7 +281,7 @@ sidekiqSpecs = testGroup "WorkerQueue.Sidekiq (Rails Sidekiq::Client & ActiveJob
 --------------------------------------------------------------------------------
 
 redisCapabilitySpecs :: TestTree
-redisCapabilitySpecs = testGroup "WorkerQueue.Redis (Capability-Aware Filtering & Async Sync)"
+redisCapabilitySpecs = testGroup "WorkerQueue.JobStore (Capability-Aware Filtering & Async Sync)"
   [ testCase "claims only registered Haskell classes and leaves Ruby Sidekiq jobs untouched in FIFO order" $ do
       store   <- newRedisStore "test-node-1"
       metrics <- newMetrics
@@ -323,6 +339,96 @@ redisCapabilitySpecs = testGroup "WorkerQueue.Redis (Capability-Aware Filtering 
 
       promoted <- promoteDueZSetJobs store allowed 1500.0
       promoted @?= [dueHsJob]
+
+  , testCase "reusable Valkey read buffer preserves payload integrity across compaction boundaries" $
+      withSocketsDo $ do
+        let payloadFor i =
+              let base = "payload-" <> B8.pack (show (i :: Int)) <> "-"
+              in base <> B8.replicate (200 + (i `mod` 97)) 'x'
+            responseFor i =
+              let p = payloadFor i
+              in "$" <> B8.pack (show (BS.length p)) <> "\r\n" <> p <> "\r\n"
+            expectedCount = 600 :: Int
+
+            -- Minimal RESP command parser for the fake server. Returns the
+            -- unconsumed remainder so TCP coalescing doesn't lose bytes.
+            readRespCommand :: BS.ByteString -> NS.Socket -> IO (Maybe BS.ByteString)
+            readRespCommand initialBuf conn = go initialBuf
+              where
+                go acc = case parseOne acc of
+                  Just rest -> pure (Just rest)
+                  Nothing -> do
+                    chunk <- recv conn 4096
+                    if BS.null chunk then pure Nothing else go (acc <> chunk)
+                parseOne bs = do
+                  (line1, after1) <- readLine bs
+                  case B8.uncons line1 of
+                    Just ('*', nbs) -> do
+                      n <- fst <$> B8.readInt nbs
+                      consumeBulks n after1
+                    _ -> Nothing
+                consumeBulks 0 rest = Just rest
+                consumeBulks n rest = do
+                  (l, afterLenLine) <- readLine rest
+                  case B8.uncons l of
+                    Just ('$', lenbs) -> do
+                      len <- fst <$> B8.readInt lenbs
+                      if len < 0
+                        then consumeBulks (n - 1) afterLenLine
+                        else
+                          let need = len + 2
+                          in if BS.length afterLenLine < need
+                               then Nothing
+                               else consumeBulks (n - 1) (BS.drop need afterLenLine)
+                    _ -> Nothing
+                readLine bs =
+                  let (l, r) = BS.breakSubstring "\r\n" bs
+                  in if BS.null r then Nothing else Just (l, BS.drop 2 r)
+
+        addr : _ <- getAddrInfo (Just defaultHints { addrSocketType = Stream }) (Just "127.0.0.1") (Just "0")
+        bracket (openSocket addr) close $ \lsock -> do
+          NS.setSocketOption lsock NS.ReuseAddr 1
+          bind lsock (NS.addrAddress addr)
+          listen lsock 16
+          port <- socketPort lsock
+
+          ready <- newEmptyMVar
+          let acceptLoop = do
+                putMVar ready ()
+                bracket (fmap fst (accept lsock)) close $ \conn -> do
+                  -- Handle initial CLIENT SETNAME from openValkeyConn, then
+                  -- serve the GET responses.
+                  mRest <- readRespCommand BS.empty conn
+                  case mRest of
+                    Nothing   -> pure ()
+                    Just rest -> do
+                      sendAll conn "+OK\r\n"
+                      serveWithBuf conn rest
+              serveWithBuf conn buf0 = do
+                let loop buf n
+                      | n >= expectedCount = pure ()
+                      | otherwise = do
+                          mRest <- readRespCommand buf conn
+                          case mRest of
+                            Nothing   -> pure ()
+                            Just rest -> do
+                              sendAll conn (responseFor n)
+                              loop rest (n + 1)
+                loop buf0 0
+          _ <- forkIO acceptLoop
+          takeMVar ready
+
+          let cfg = (defaultValkeyConfig "test-read-buf")
+                { vkHost = "127.0.0.1"
+                , vkPort = fromIntegral port
+                , vkPoolSize = 1
+                , vkTimeoutMicros = 5_000_000
+                }
+          bracket (newValkeyStore cfg) closeRedisStore $ \store -> do
+            let keys = [B8.pack ("k-" <> show i) | i <- [0 .. expectedCount - 1]]
+            vals <- mapM (getValkeyKey store) keys
+            let expected = [Just (payloadFor i) | i <- [0 .. expectedCount - 1]]
+            vals @?= expected
   ]
 
 --------------------------------------------------------------------------------

@@ -1,0 +1,10 @@
+FROM docker.io/nixos/nix:latest AS builder
+
+WORKDIR /src
+COPY . /src
+RUN nix --extra-experimental-features "nix-command flakes" build .#default
+
+FROM docker.io/valkey/valkey:8-alpine
+WORKDIR /app
+COPY e2e-compose/config/schedule.yml /app/config/schedule.yml
+ENTRYPOINT ["/app/bin/workerQueues-valkey-node"]

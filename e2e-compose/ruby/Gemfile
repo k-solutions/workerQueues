@@ -1,0 +1,5 @@
+source "https://rubygems.org"
+
+gem "sidekiq", "~> 7.3"
+gem "redis-client", "~> 0.22"
+gem "connection_pool", "~> 2.4" # sidekiq 7.3 is incompatible with connection_pool 3.x
